@@ -13,18 +13,16 @@ struct ChatGPTEnterpriseFetcher: ProductUsageFetcher {
         let now = Date()
         let startOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
 
-        var components = URLComponents(string: "https://api.openai.com/v1/organization/costs")!
-        components.queryItems = [
+        let origin = CredentialOrigin.openaiAPI
+        var request = try origin.request(path: "/v1/organization/costs", query: [
             URLQueryItem(name: "start_time", value: String(Int(startOfMonth.timeIntervalSince1970))),
             URLQueryItem(name: "end_time", value: String(Int(now.timeIntervalSince1970))),
             URLQueryItem(name: "bucket_width", value: "1d"),
             URLQueryItem(name: "limit", value: "31")
-        ]
-
-        var request = URLRequest(url: components.url!)
+        ])
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await NetworkRequest.data(for: request)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: origin)
         try HTTPStatus.check(response)
 
         let total = try Self.parseAmountUSD(data)

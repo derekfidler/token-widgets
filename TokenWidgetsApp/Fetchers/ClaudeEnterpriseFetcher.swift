@@ -15,19 +15,17 @@ struct ClaudeEnterpriseFetcher: ProductUsageFetcher {
         let now = Date()
         let startOfMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
 
-        var components = URLComponents(string: "https://api.anthropic.com/v1/organizations/analytics/cost_report")!
-        components.queryItems = [
+        let origin = CredentialOrigin.anthropicAPI
+        var request = try origin.request(path: "/v1/organizations/analytics/cost_report", query: [
             URLQueryItem(name: "starting_at", value: Self.iso8601.string(from: startOfMonth)),
             URLQueryItem(name: "ending_at", value: Self.iso8601.string(from: now)),
             URLQueryItem(name: "bucket_width", value: "1d"),
             URLQueryItem(name: "limit", value: "31")
-        ]
-
-        var request = URLRequest(url: components.url!)
+        ])
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key")
 
-        let (data, response) = try await NetworkRequest.data(for: request)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: origin)
         try HTTPStatus.check(response)
 
         let amount = try Self.parseAmountUSD(data)

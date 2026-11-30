@@ -4,12 +4,12 @@ import Security
 /// Secrets used only by the host app (session cookies, admin API keys).
 /// The widget extension never sees these — it only reads the computed UsageSnapshot cache.
 enum CredentialKey: String, CaseIterable {
-    case claudeSessionCookie   // full "name=value; name2=value2" Cookie header captured from claude.ai
+    case claudeSessionCookie   // scoped Claude session cookies
     case claudeOrgId           // optional override; auto-discovered if empty
     case claudeUsageEndpointOverride // optional override for the personal usage endpoint path
     case claudeAnalyticsApiKey // Enterprise Analytics API key (starts with sk-ant-...)
 
-    case chatgptSessionCookie  // full "name=value; name2=value2" Cookie header captured from chatgpt.com/openai.com
+    case chatgptSessionCookie  // scoped ChatGPT session cookies
     case openaiAdminApiKey     // Admin API key for the Usage/Costs API
 }
 

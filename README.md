@@ -33,8 +33,10 @@ Two independent data paths per product, chosen by which credentials you provide:
 4. Click the menu bar icon → **Settings…**. For each product, pick **Personal** or
    **Enterprise** and either:
    - **Personal**: click **Log in to claude.ai…** / **Log in to chatgpt.com…** and sign in
-     normally in the embedded window — the session cookie is captured automatically and
-     stored in Keychain. (A manual paste field is also there as a fallback.)
+     normally in the embedded window, then click **I'm logged in — Continue** to save
+     the scoped session to Keychain. You can also paste the vendor session cookie as
+     `name=value`. For chunked ChatGPT cookies, paste the chunks separated by semicolons.
+     Use **Remove session** to clear the saved session and app-local vendor login data.
    - **Enterprise**: paste an API key.
      - Claude: Claude Console → Settings → Analytics API keys (Claude Enterprise only).
      - ChatGPT: platform.openai.com → Organization → Admin keys.
@@ -69,7 +71,7 @@ confirmed path. If it 404s or the error in Settings says so:
 1. Open claude.ai/settings/usage in a browser while logged in, open DevTools → Network,
    filter to Fetch/XHR, and reload.
 2. Find the request whose response contains `five_hour`/`seven_day` fields.
-3. Copy its path (everything after `claude.ai`) and paste it into **Usage endpoint
+3. Copy its `/api/…` path and any query parameters and paste them into **Usage endpoint
    override** in Settings → Claude.
 
 The ChatGPT/Codex personal path is more solid — it's the same `backend-api/wham/usage`
@@ -81,5 +83,7 @@ unofficial.
 - All credentials (session cookies, API keys) live only in the macOS Keychain, scoped to
   this app. The widget extension never has access to them — it only reads the computed,
   non-secret usage numbers from the shared App Group cache.
+- Older saved personal sessions lack cookie scope. If Settings shows **Reconnect required**,
+  sign in again or paste a fresh session cookie. Enterprise API keys need no change.
 - Session-cookie based fetching uses undocumented endpoints. It's for personal use against
   your own account and could break if either site changes its frontend.

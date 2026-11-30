@@ -20,6 +20,10 @@ struct SettingsView: View {
     @State private var launchAtLogin = LoginItemManager.isEnabled
     @State private var launchAtLoginError: String?
     @State private var loginSheet: LoginProduct?
+    @State private var sessionDrafts: [LoginProduct: String] = [:]
+    @State private var sessionErrors: [LoginProduct: String] = [:]
+    @State private var removingSession: LoginProduct?
+    @State private var claudePathError: String?
 
     var body: some View {
         TabView {
@@ -30,16 +34,8 @@ struct SettingsView: View {
         .padding()
         .frame(width: 480, height: 440)
         .sheet(item: $loginSheet) { product in
-            LoginCaptureSheet(product: product) { cookieValue in
-                switch product {
-                case .claude:
-                    claudeSessionCookie = cookieValue
-                    CredentialStore.set(cookieValue, for: .claudeSessionCookie)
-                case .chatgpt:
-                    chatgptSessionCookie = cookieValue
-                    CredentialStore.set(cookieValue, for: .chatgptSessionCookie)
-                }
-                Task { await scheduler.refresh() }
+            LoginCaptureSheet(product: product, requestURLs: sessionURLs(for: product)) { credential in
+                saveSession(credential, for: product)
             }
         }
     }
@@ -55,20 +51,14 @@ struct SettingsView: View {
 
             if claudeMode == .personal {
                 Section("Session") {
-                    Button("Log in to claude.ai…") { loginSheet = .claude }
-                    LabeledContent("Status") {
-                        Text(claudeSessionCookie.isEmpty ? "Not connected" : "Connected")
-                            .foregroundStyle(claudeSessionCookie.isEmpty ? Color.secondary : Color.green)
-                    }
-                    SecureField("Session cookie (manual paste)", text: $claudeSessionCookie)
-                        .onSubmit { CredentialStore.set(claudeSessionCookie, for: .claudeSessionCookie) }
-                    TextField("Organization ID (optional override)", text: $claudeOrgId)
+                    sessionControls(.claude, stored: claudeSessionCookie)
+                    TextField("Organization ID", text: $claudeOrgId, prompt: Text("Optional override"))
                         .onSubmit { CredentialStore.set(claudeOrgId, for: .claudeOrgId) }
-                    TextField("Usage endpoint override (advanced)", text: $claudeUsageEndpointOverride)
-                        .onSubmit { CredentialStore.set(claudeUsageEndpointOverride, for: .claudeUsageEndpointOverride) }
-                    Text("If usage stops loading, open claude.ai/settings/usage in a browser, check the Network tab for the request returning five_hour/seven_day limits, and paste its path (e.g. /api/organizations/…/usage) here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    TextField("Usage endpoint override", text: $claudeUsageEndpointOverride, prompt: Text("/api/…"))
+                        .onSubmit(saveClaudePath)
+                    if let claudePathError {
+                        Text(claudePathError).foregroundStyle(.secondary)
+                    }
                 }
                 if let error = scheduler.snapshot.claude.errorMessage {
                     Section("Last error") {
@@ -105,13 +95,7 @@ struct SettingsView: View {
 
             if chatgptMode == .personal {
                 Section("Session") {
-                    Button("Log in to chatgpt.com…") { loginSheet = .chatgpt }
-                    LabeledContent("Status") {
-                        Text(chatgptSessionCookie.isEmpty ? "Not connected" : "Connected")
-                            .foregroundStyle(chatgptSessionCookie.isEmpty ? Color.secondary : Color.green)
-                    }
-                    SecureField("Session cookie (manual paste)", text: $chatgptSessionCookie)
-                        .onSubmit { CredentialStore.set(chatgptSessionCookie, for: .chatgptSessionCookie) }
+                    sessionControls(.chatgpt, stored: chatgptSessionCookie)
                 }
                 if let error = scheduler.snapshot.chatgpt.errorMessage {
                     Section("Last error") {
@@ -181,15 +165,93 @@ struct SettingsView: View {
         Task { await scheduler.refresh() }
     }
 
+    @ViewBuilder
+    private func sessionControls(_ product: LoginProduct, stored: String) -> some View {
+        let urls = sessionURLs(for: product)
+        let usable = urls.contains { product.session.header(from: stored, for: $0) != nil }
+        Button("Log in to \(product.session.origin.rawValue)…") { loginSheet = product }
+            .disabled(removingSession != nil)
+        LabeledContent("Status", value: stored.isEmpty ? "Not connected" : usable ? "Connected" : "Reconnect required")
+        SecureField("Session cookie", text: Binding(
+            get: { sessionDrafts[product, default: ""] },
+            set: { sessionDrafts[product] = $0 }
+        ), prompt: Text("Paste name=value"))
+        .onSubmit { saveManualSession(for: product) }
+        .disabled(removingSession != nil)
+        if !stored.isEmpty {
+            Button("Remove session", role: .destructive) {
+                guard saveSession(nil, for: product) else { return }
+                removingSession = product
+                Task {
+                    await product.clearLegacyLoginState()
+                    removingSession = nil
+                }
+            }
+            .disabled(removingSession != nil)
+        }
+        if let error = sessionErrors[product] {
+            Text(error).foregroundStyle(.secondary)
+        }
+    }
+
+    private func sessionURLs(for product: LoginProduct) -> [URL] {
+        let provider = product.session
+        if product == .claude {
+            if !claudeUsageEndpointOverride.isEmpty {
+                return [(try? provider.origin.request(path: claudeUsageEndpointOverride))?.url].compactMap { $0 }
+            }
+            if !claudeOrgId.isEmpty {
+                return [(try? ClaudePersonalFetcher.usageRequest(orgId: claudeOrgId))?.url].compactMap { $0 }
+            }
+        }
+        return [(try? provider.origin.request(path: provider.entryPath))?.url].compactMap { $0 }
+    }
+
+    private func saveClaudePath() {
+        let path = claudeUsageEndpointOverride
+        guard path.isEmpty || (try? CredentialOrigin.claude.request(path: path)) != nil else {
+            claudePathError = "Enter a relative path starting with /api/."
+            return
+        }
+        claudePathError = CredentialStore.set(path, for: .claudeUsageEndpointOverride)
+            ? nil : "Could not save the usage path to Keychain."
+    }
+
+    private func saveManualSession(for product: LoginProduct) {
+        guard let draft = sessionDrafts[product], !draft.isEmpty else { return }
+        guard let credential = product.session.manualCredential(draft) else {
+            sessionErrors[product] = "Paste the provider’s session cookie as name=value."
+            return
+        }
+        _ = saveSession(credential, for: product)
+    }
+
+    @discardableResult
+    private func saveSession(_ credential: String?, for product: LoginProduct) -> Bool {
+        guard CredentialStore.set(credential, for: product.key) else {
+            sessionErrors[product] = credential == nil
+                ? "Could not remove the session from Keychain." : "Could not save the session to Keychain."
+            return false
+        }
+        switch product {
+        case .claude: claudeSessionCookie = credential ?? ""
+        case .chatgpt: chatgptSessionCookie = credential ?? ""
+        }
+        sessionDrafts[product] = nil
+        sessionErrors[product] = nil
+        Task { await scheduler.refresh() }
+        return true
+    }
+
     private func persistClaude() {
-        CredentialStore.set(claudeSessionCookie, for: .claudeSessionCookie)
+        saveManualSession(for: .claude)
         CredentialStore.set(claudeOrgId, for: .claudeOrgId)
-        CredentialStore.set(claudeUsageEndpointOverride, for: .claudeUsageEndpointOverride)
+        saveClaudePath()
         CredentialStore.set(claudeAnalyticsApiKey, for: .claudeAnalyticsApiKey)
     }
 
     private func persistChatGPT() {
-        CredentialStore.set(chatgptSessionCookie, for: .chatgptSessionCookie)
+        saveManualSession(for: .chatgpt)
         CredentialStore.set(openaiAdminApiKey, for: .openaiAdminApiKey)
     }
 }
