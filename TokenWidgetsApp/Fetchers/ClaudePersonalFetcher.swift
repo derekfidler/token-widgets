@@ -14,8 +14,14 @@ struct ClaudePersonalFetcher: ProductUsageFetcher {
             throw FetcherError.notConfigured
         }
 
-        let orgId = try await resolveOrgId(cookie: cookie)
-        let data = try await fetchUsage(orgId: orgId, cookie: cookie)
+        let request: URLRequest
+        if let override = CredentialStore.get(.claudeUsageEndpointOverride), !override.isEmpty {
+            request = try CredentialOrigin.claude.request(path: override)
+        } else {
+            let orgId = try await resolveOrgId(cookie: cookie)
+            request = try Self.usageRequest(orgId: orgId)
+        }
+        let data = try await fetchUsage(request, cookie: cookie)
         return try Self.parseUsage(data)
     }
 
@@ -58,9 +64,10 @@ struct ClaudePersonalFetcher: ProductUsageFetcher {
         if let override = CredentialStore.get(.claudeOrgId), !override.isEmpty {
             return override
         }
-        var request = URLRequest(url: URL(string: "https://claude.ai/api/organizations")!)
-        request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let (data, response) = try await NetworkRequest.data(for: request)
+        let provider = PersonalSession.claude
+        var request = try provider.origin.request(path: provider.entryPath)
+        try provider.authenticate(&request, with: cookie)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: .claude)
         try HTTPStatus.check(response)
 
         struct Org: Decodable { let uuid: String }
@@ -71,15 +78,17 @@ struct ClaudePersonalFetcher: ProductUsageFetcher {
         return first.uuid
     }
 
-    private func fetchUsage(orgId: String, cookie: String) async throws -> Data {
-        let path = CredentialStore.get(.claudeUsageEndpointOverride).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "/api/organizations/\(orgId)/usage"
-        guard let url = URL(string: "https://claude.ai\(path)") else {
-            throw FetcherError.unexpectedResponse("Invalid usage endpoint override")
+    static func usageRequest(orgId: String) throws -> URLRequest {
+        guard !orgId.contains("/"), CredentialOrigin.validPath("/" + orgId) else {
+            throw FetcherError.unexpectedResponse("Invalid organization ID")
         }
-        var request = URLRequest(url: url)
-        request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let (data, response) = try await NetworkRequest.data(for: request)
+        return try CredentialOrigin.claude.request(path: "/api/organizations/\(orgId)/usage")
+    }
+
+    private func fetchUsage(_ original: URLRequest, cookie: String) async throws -> Data {
+        var request = original
+        try PersonalSession.claude.authenticate(&request, with: cookie)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: .claude)
         try HTTPStatus.check(response)
         return data
     }

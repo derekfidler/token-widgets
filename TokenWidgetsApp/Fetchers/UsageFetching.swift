@@ -24,13 +24,84 @@ enum FetcherError: LocalizedError {
     }
 }
 
+enum CredentialOrigin: String {
+    case claude = "claude.ai"
+    case chatgpt = "chatgpt.com"
+    case anthropicAPI = "api.anthropic.com"
+    case openaiAPI = "api.openai.com"
+
+    func contains(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return components.scheme == "https" && components.host == rawValue
+            && (components.port == nil || components.port == 443)
+            && components.user == nil && components.password == nil && components.fragment == nil
+    }
+
+    func request(path: String, query: [URLQueryItem]? = nil) throws -> URLRequest {
+        guard path.hasPrefix("/api/") || self != .claude,
+              let relative = URLComponents(string: path),
+              relative.scheme == nil, relative.host == nil, relative.user == nil,
+              relative.password == nil, relative.port == nil, relative.fragment == nil,
+              Self.validPath(relative.percentEncodedPath),
+              path.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw FetcherError.unexpectedResponse("Invalid usage API path")
+        }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = rawValue
+        components.percentEncodedPath = relative.percentEncodedPath
+        components.percentEncodedQuery = relative.percentEncodedQuery
+        if let query { components.queryItems = query }
+        guard let url = components.url, contains(url) else {
+            throw FetcherError.unexpectedResponse("Invalid usage API destination")
+        }
+        return URLRequest(url: url)
+    }
+
+    static func validPath(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
+            !$0.isEmpty && $0 != "." && $0 != ".."
+                && $0.utf8.allSatisfy { byte in
+                    (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte)
+                        || [45, 46, 95, 126].contains(byte)
+                }
+        }
+    }
+}
+
 enum NetworkRequest {
-    static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: RejectCredentialRedirects(), delegateQueue: nil)
+    }()
+
+    static func data(for request: URLRequest, origin: CredentialOrigin) async throws -> (Data, URLResponse) {
+        guard let url = request.url, origin.contains(url) else {
+            throw FetcherError.unexpectedResponse("Invalid usage API destination")
+        }
         var request = request
+        request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        return try await URLSession.shared.data(for: request)
+        return try await session.data(for: request)
+    }
+}
+
+final class RejectCredentialRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }
 

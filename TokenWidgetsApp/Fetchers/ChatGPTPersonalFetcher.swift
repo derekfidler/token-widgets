@@ -42,9 +42,10 @@ struct ChatGPTPersonalFetcher: ProductUsageFetcher {
     }
 
     private func resolveCredentials(cookie: String) async throws -> SessionCredentials {
-        var request = URLRequest(url: URL(string: "https://chatgpt.com/api/auth/session")!)
-        request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let (data, response) = try await NetworkRequest.data(for: request)
+        let provider = PersonalSession.chatgpt
+        var request = try provider.origin.request(path: provider.entryPath)
+        try provider.authenticate(&request, with: cookie)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: .chatgpt)
         try HTTPStatus.check(response)
 
         struct Session: Decodable {
@@ -86,13 +87,13 @@ struct ChatGPTPersonalFetcher: ProductUsageFetcher {
         credentials: SessionCredentials,
         includeAccountID: Bool
     ) async throws -> Data {
-        var request = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/wham/usage")!)
+        var request = try CredentialOrigin.chatgpt.request(path: "/backend-api/wham/usage")
         request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("TokenWidgets/1.0", forHTTPHeaderField: "User-Agent")
         if includeAccountID, let accountID = credentials.accountID, !accountID.isEmpty {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
-        let (data, response) = try await NetworkRequest.data(for: request)
+        let (data, response) = try await NetworkRequest.data(for: request, origin: .chatgpt)
         try HTTPStatus.check(response)
         return data
     }
